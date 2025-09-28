@@ -1,0 +1,24 @@
+#version 450
+
+layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+#define MATRIX_DIM 16
+
+layout (binding = 0) buffer MatrixA { float a[]; };
+layout (binding = 1) buffer MatrixB { float b[]; };
+layout (binding = 2) buffer MatrixC { float c[]; };
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+
+    if (x >= MATRIX_DIM || y >= MATRIX_DIM) {
+        return;
+    }
+
+    float sum = 0.0f;
+    for (uint k = 0; k < MATRIX_DIM; ++k) {
+        sum += a[y * MATRIX_DIM + k] * b[k * MATRIX_DIM + x];
+    }
+    c[y * MATRIX_DIM + x] = sum;
+}
