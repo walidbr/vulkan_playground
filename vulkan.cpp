@@ -8,6 +8,40 @@
 #include <chrono>
 #include <cstring>
 
+// For debug messenger
+#define VK_ENABLE_BETA_EXTENSIONS
+#include <vulkan/vulkan_beta.h>
+
+// Debug callback function
+static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
+    VkDebugUtilsMessageTypeFlagsEXT messageType,
+    const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
+    void* pUserData) {
+
+    std::cerr << "validation layer: " << pCallbackData->pMessage << std::endl;
+
+    return VK_FALSE;
+}
+
+// Function to create debug messenger
+VkResult CreateDebugUtilsMessengerEXT(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkDebugUtilsMessengerEXT* pDebugMessenger) {
+    auto func = (PFN_vkCreateDebugUtilsMessengerEXT) vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT");
+    if (func != nullptr) {
+        return func(instance, pCreateInfo, pAllocator, pDebugMessenger);
+    } else {
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+}
+
+// Function to destroy debug messenger
+void DestroyDebugUtilsMessengerEXT(VkInstance instance, VkDebugUtilsMessengerEXT debugMessenger, const VkAllocationCallbacks* pAllocator) {
+    auto func = (PFN_vkDestroyDebugUtilsMessengerEXT) vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT");
+    if (func != nullptr) {
+        func(instance, debugMessenger, pAllocator);
+    }
+}
+
 #define MATRIX_DIM 16 // Using a small dimension for simplicity
 
 // Function to check Vulkan API call results
@@ -37,6 +71,14 @@ std::vector<char> readFile(const std::string& filename) {
 }
 
 int main() {
+    VkDebugUtilsMessengerEXT debugMessenger; // Declare debug messenger
+    VkQueryPool queryPool; // Declare query pool
+    float timestampPeriod; // Declare timestamp period
+
+    // Function pointers for debug labels
+    PFN_vkCmdBeginDebugUtilsLabelEXT pfn_vkCmdBeginDebugUtilsLabelEXT = nullptr;
+    PFN_vkCmdEndDebugUtilsLabelEXT pfn_vkCmdEndDebugUtilsLabelEXT = nullptr;
+
     // 1. Instance Creation
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -50,8 +92,30 @@ int main() {
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
 
+    const std::vector<const char*> validationLayers = {
+        "VK_LAYER_KHRONOS_validation"
+    };
+    const std::vector<const char*> instanceExtensions = {
+        VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+    };
+
+    createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
+    createInfo.ppEnabledLayerNames = validationLayers.data();
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(instanceExtensions.size());
+    createInfo.ppEnabledExtensionNames = instanceExtensions.data();
+
+    VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
+    debugCreateInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+    debugCreateInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    debugCreateInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    debugCreateInfo.pfnUserCallback = debugCallback;
+    debugCreateInfo.pUserData = nullptr; // Optional
+    createInfo.pNext = (VkDebugUtilsMessengerCreateInfoEXT*) &debugCreateInfo;
+
     VkInstance instance;
     check_vk_result(vkCreateInstance(&createInfo, nullptr, &instance));
+
+    check_vk_result(CreateDebugUtilsMessengerEXT(instance, &debugCreateInfo, nullptr, &debugMessenger));
 
     // 2. Physical Device Selection
     uint32_t deviceCount = 0;
@@ -115,8 +179,29 @@ int main() {
     deviceCreateInfo.queueCreateInfoCount = 1;
     deviceCreateInfo.pEnabledFeatures = nullptr; // No specific features needed
 
+    const std::vector<const char*> deviceExtensions = {
+        // No specific device extensions needed for basic timestamp queries with vkCmdResetQueryPool
+    };
+    deviceCreateInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+    deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
+
     VkDevice device;
     check_vk_result(vkCreateDevice(physicalDevice, &deviceCreateInfo, nullptr, &device));
+
+    // Load debug utility function pointers
+    pfn_vkCmdBeginDebugUtilsLabelEXT = (PFN_vkCmdBeginDebugUtilsLabelEXT)vkGetDeviceProcAddr(device, "vkCmdBeginDebugUtilsLabelEXT");
+    pfn_vkCmdEndDebugUtilsLabelEXT = (PFN_vkCmdEndDebugUtilsLabelEXT)vkGetDeviceProcAddr(device, "vkCmdEndDebugUtilsLabelEXT");
+
+    // Get timestamp period
+    vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+    timestampPeriod = deviceProperties.limits.timestampPeriod;
+
+    // Create Query Pool for timestamps
+    VkQueryPoolCreateInfo queryPoolInfo{};
+    queryPoolInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    queryPoolInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    queryPoolInfo.queryCount = 2; // For start and end timestamps
+    check_vk_result(vkCreateQueryPool(device, &queryPoolInfo, nullptr, &queryPool));
 
     VkQueue computeQueue;
     vkGetDeviceQueue(device, computeQueueFamilyIndex, 0, &computeQueue);
@@ -334,9 +419,24 @@ int main() {
 
     check_vk_result(vkBeginCommandBuffer(commandBuffer, &beginInfo));
 
+    vkCmdResetQueryPool(commandBuffer, queryPool, 0, 2); // Reset query pool
+
+    vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, 0); // Start timestamp
+
+    VkDebugUtilsLabelEXT labelInfo{};
+    labelInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+    labelInfo.pLabelName = "Matrix Multiply Compute Shader";
+    labelInfo.color[0] = 1.0f; labelInfo.color[1] = 0.0f; labelInfo.color[2] = 0.0f; labelInfo.color[3] = 1.0f;
+
+    pfn_vkCmdBeginDebugUtilsLabelEXT(commandBuffer, &labelInfo);
+
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
     vkCmdDispatch(commandBuffer, MATRIX_DIM, MATRIX_DIM, 1); // Dispatch compute shader
+
+    pfn_vkCmdEndDebugUtilsLabelEXT(commandBuffer);
+
+    vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, 1); // End timestamp
 
     check_vk_result(vkEndCommandBuffer(commandBuffer));
 
@@ -346,12 +446,24 @@ int main() {
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
 
-    auto start = std::chrono::high_resolution_clock::now();
     check_vk_result(vkQueueSubmit(computeQueue, 1, &submitInfo, VK_NULL_HANDLE));
     check_vk_result(vkQueueWaitIdle(computeQueue));
-    auto end = std::chrono::high_resolution_clock::now();
-    std::chrono::duration<double> diff = end - start;
-    std::cout << "Compute shader execution time: " << diff.count() << " s" << std::endl;
+
+    // Retrieve timestamp results
+    uint64_t timestamps[2];
+    check_vk_result(vkGetQueryPoolResults(
+        device,
+        queryPool,
+        0, // first query
+        2, // query count
+        sizeof(timestamps), // data size
+        timestamps, // data
+        sizeof(uint64_t), // stride
+        VK_QUERY_RESULT_64_BIT // flags
+    ));
+
+    double gpuTimeNs = static_cast<double>(timestamps[1] - timestamps[0]) * timestampPeriod;
+    std::cout << "Compute shader GPU execution time: " << gpuTimeNs / 1000000.0 << " ms" << std::endl;
 
     // 15. Read back results
     std::vector<float> resultMatrix(MATRIX_DIM * MATRIX_DIM);
@@ -399,7 +511,9 @@ int main() {
     vkDestroyBuffer(device, bufferB, nullptr);
     vkFreeMemory(device, bufferMemoryC, nullptr);
     vkDestroyBuffer(device, bufferC, nullptr);
+    vkDestroyQueryPool(device, queryPool, nullptr);
     vkDestroyDevice(device, nullptr);
+    DestroyDebugUtilsMessengerEXT(instance, debugMessenger, nullptr);
     vkDestroyInstance(instance, nullptr);
 
     return 0;
