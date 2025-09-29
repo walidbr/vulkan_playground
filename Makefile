@@ -1,3 +1,4 @@
+.PHONY: all clean run
 # Try to use pkg-config to find Vulkan
 VULKAN_CFLAGS := $(shell pkg-config --cflags vulkan)
 VULKAN_LDFLAGS := $(shell pkg-config --libs vulkan)
@@ -39,7 +40,7 @@ LDFLAGS = $(VULKAN_LDFLAGS)
 
 TARGET = vulkan_matrix_multiply
 
-all: $(TARGET)
+all: $(TARGET) libprofiler.so
 
 shader.comp.spv: shader.comp
 	$(GLSLC) shader.comp -o shader.comp.spv
@@ -47,5 +48,12 @@ shader.comp.spv: shader.comp
 $(TARGET): vulkan.cpp shader.comp.spv
 	$(CXX) $(CXXFLAGS) vulkan.cpp -o $(TARGET) $(LDFLAGS)
 
+libprofiler.so: profiler.cpp
+	$(CXX) $(CXXFLAGS) -fPIC -shared profiler.cpp -o libprofiler.so $(LDFLAGS) -ldl
+
+run:
+	LD_PRELOAD=$(PWD)/libprofiler.so ./$(TARGET)
+
 clean:
-	rm -f $(TARGET) shader.comp.spv
+	rm -f $(TARGET) shader.comp.spv libprofiler.so
+
